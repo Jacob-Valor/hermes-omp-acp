@@ -13,7 +13,8 @@ from ._bridge import (
     completion_to_stream_chunks,
     format_messages_as_prompt,
 )
-from ._session import ACPRuntime, DEFAULT_STREAM_LIMIT_BYTES
+from ._process import DEFAULT_STREAM_LIMIT_BYTES
+from ._session import ACPRuntime
 
 _DEFAULT_TIMEOUT_SECONDS = 900.0
 

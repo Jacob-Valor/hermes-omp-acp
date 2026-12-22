@@ -249,7 +249,7 @@ class FailureDiagnosticsTests(unittest.TestCase):
         self.assertNotIn("HERMES_OMP_ACP_STREAM_LIMIT_BYTES", str(error))
 
     def test_collector_retains_complete_utf8_block_at_raw_byte_limit(self):
-        from hermes_omp_acp._session import _STDERR_LIMIT_BYTES, _StderrDiagnostics
+        from hermes_omp_acp._process import _STDERR_LIMIT_BYTES, _StderrDiagnostics
 
         collector = _StderrDiagnostics()
         payload = "é" * (_STDERR_LIMIT_BYTES // len("é".encode("utf-8")))
@@ -267,7 +267,7 @@ class FailureDiagnosticsTests(unittest.TestCase):
         self.assertEqual(collector.retained_bytes, _STDERR_LIMIT_BYTES)
 
     def test_collector_discards_the_entire_block_after_raw_overflow(self):
-        from hermes_omp_acp._session import _STDERR_LIMIT_BYTES, _StderrDiagnostics
+        from hermes_omp_acp._process import _STDERR_LIMIT_BYTES, _StderrDiagnostics
 
         collector = _StderrDiagnostics()
         first = b"retained-prefix-" + b"x" * (_STDERR_LIMIT_BYTES // 2 - 16)
@@ -287,7 +287,7 @@ class FailureDiagnosticsTests(unittest.TestCase):
         self.assertNotIn("overflow-tail-secret", text)
 
     def test_incomplete_collector_never_exposes_unfinished_bytes(self):
-        from hermes_omp_acp._session import _StderrDiagnostics
+        from hermes_omp_acp._process import _StderrDiagnostics
 
         collector = _StderrDiagnostics()
         collector.feed(b"incomplete-diagnostic-secret")
@@ -297,7 +297,7 @@ class FailureDiagnosticsTests(unittest.TestCase):
         self.assertNotIn("incomplete-diagnostic-secret", text)
 
     def test_collector_suppresses_the_block_if_redaction_raises(self):
-        from hermes_omp_acp._session import _StderrDiagnostics
+        from hermes_omp_acp._process import _StderrDiagnostics
 
         collector = _StderrDiagnostics()
         collector.feed(b"safe-before-redactor-failure")

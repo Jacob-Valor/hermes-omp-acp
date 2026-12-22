@@ -13,7 +13,10 @@ limits, see [Verification](verification.md).
 
 - [`client.py`](../hermes_omp_acp/client.py) exposes the Hermes-compatible client and adapts synchronous and asynchronous callers.
 - [`_bridge.py`](../hermes_omp_acp/_bridge.py) converts messages and tool schemas into prompts, then converts text and reasoning into completion objects and buffered stream chunks.
-- [`_session.py`](../hermes_omp_acp/_session.py) owns ACP negotiation, callbacks and filesystem policy, subprocesses, stderr, deadlines, and cancellation.
+- [`_session.py`](../hermes_omp_acp/_session.py) owns ACP negotiation, callbacks, deadlines, and cancellation.
+- [`_process.py`](../hermes_omp_acp/_process.py) owns the OMP child: launch settings and environment, transport, stderr capture, and bounded teardown.
+- [`_files.py`](../hermes_omp_acp/_files.py) applies the filesystem policy to ACP file requests.
+- [`_models.py`](../hermes_omp_acp/_models.py) reads model lists from session state and builds selection requests.
 - [`mcp.py`](../hermes_omp_acp/mcp.py) translates the global OMP MCP configuration into ACP server definitions; `_session.py` sends them when creating a completion session.
 
 The client calls the runtime's `list_models`, `run`, `cancel`, and `close` interfaces. SDK connections, child processes, callback buffers, and stderr tasks stay inside the runtime rather than crossing the interface as a tuple. A single runtime owns the active-session tracking for each client.

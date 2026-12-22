@@ -9,7 +9,7 @@ from typing import Any
 from providers import register_provider
 from providers.base import ProviderProfile
 
-from ._session import DEFAULT_STREAM_LIMIT_BYTES, validate_stream_limit_bytes
+from ._process import DEFAULT_STREAM_LIMIT_BYTES, validate_stream_limit_bytes
 from .errors import ACPError, ACPCancelledError, ACPTimeoutError, _safe_detail
 
 logger = logging.getLogger(__name__)

@@ -35,7 +35,7 @@ The plugin's ACP filesystem callbacks also enforce these checks:
   range is not available to the redactor.
 - A `fs/write_text_file` request that requires interactive write approval is rejected by the bridge.
 
-These checks describe the ACP filesystem callbacks, not every possible OMP tool execution path. The [session implementation](../hermes_omp_acp/_session.py) applies Hermes's shared safety and redaction helpers.
+These checks describe the ACP filesystem callbacks, not every possible OMP tool execution path. The [filesystem policy](../hermes_omp_acp/_files.py) applies Hermes's shared safety and redaction helpers.
 
 ## Conversation content
 

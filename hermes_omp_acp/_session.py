@@ -1,14 +1,9 @@
-"""Process-backed ACP runtime, including session negotiation and safety policy."""
+"""ACP session runtime: negotiation, callbacks, deadlines, and cancellation."""
 
 from __future__ import annotations
 
 import asyncio
 import asyncio.subprocess as aio_subprocess
-import logging
-import os
-import shlex
-import stat
-import tempfile
 import threading
 from collections.abc import AsyncGenerator, Coroutine, Mapping
 from contextlib import asynccontextmanager, suppress
@@ -16,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from acp import PROTOCOL_VERSION, connect_to_agent
+from acp import PROTOCOL_VERSION
 from acp.connection import StreamDirection, StreamEvent
 from acp.exceptions import RequestError
 from acp.schema import (
@@ -28,274 +23,31 @@ from acp.schema import (
     RequestPermissionResponse,
     TextContentBlock,
 )
-from acp.transports import spawn_stdio_transport
-from agent.file_safety import (
-    get_nt_namespace_error,
-    get_read_block_error,
-    get_write_denied_error,
-    is_write_approval_required,
-)
-from agent.redact import redact_sensitive_text
 from agent.runtime_cwd import resolve_agent_cwd
 
+from ._files import _fs_read_text_file, _fs_write_text_file
+from ._models import _as_mapping, _model_config_option, _model_selection_request, _session_model_ids
+from ._process import (
+    _SHUTDOWN_TIMEOUT,
+    DEFAULT_STREAM_LIMIT_BYTES,
+    _bounded_spawn_agent_process,
+    _build_subprocess_env,
+    _drain_stderr,
+    _EOFReader,
+    _FrameLimitError,
+    _kill_process,
+    _process_exit_error,
+    _resolve_args,
+    _resolve_command,
+    _resolve_stream_limit_bytes,
+    _StderrDiagnostics,
+    _wait_for_stderr,
+)
 from .errors import ACPCancelledError, ACPError, ACPTimeoutError, _safe_cause, _safe_detail
 from .mcp import load_mcp_servers
 
-logger = logging.getLogger(__name__)
-
-
-# Command catalogs and tool results can exceed asyncio's default 64 KiB line limit.
-DEFAULT_STREAM_LIMIT_BYTES = 16 * 1024 * 1024
-_STDERR_LIMIT_BYTES = 8192
-# SDK 0.9 closes stdin before its process wait; its drain/wait_closed steps are
-# unbounded, so cap the whole manager exit and retain time for its normal grace.
-_SHUTDOWN_TIMEOUT = 2.0
-_STDIN_CLOSE_TIMEOUT = 0.5
-_TERMINATE_TIMEOUT = 0.5
-_PROCESS_REAP_TIMEOUT = 1.0
-_MANAGER_SETTLE_TIMEOUT = 0.5
 _CANCEL_SEND_TIMEOUT = 0.25
 _CANCEL_CONFIRM_TIMEOUT = 0.5
-
-
-async def _terminate_and_reap(process: asyncio.subprocess.Process) -> None:
-    wait_task = asyncio.create_task(process.wait())
-    if process.returncode is None:
-        with suppress(ProcessLookupError, OSError):
-            process.terminate()
-    try:
-        await asyncio.wait_for(asyncio.shield(wait_task), timeout=_TERMINATE_TIMEOUT)
-    except TimeoutError:
-        ACPRuntime._kill_process(process)
-        try:
-            await asyncio.wait_for(asyncio.shield(wait_task), timeout=_PROCESS_REAP_TIMEOUT)
-        except TimeoutError as exc:
-            raise RuntimeError("OMP ACP process did not exit after kill.") from exc
-    finally:
-        if not wait_task.done():
-            wait_task.cancel()
-            await asyncio.gather(wait_task, return_exceptions=True)
-
-
-async def _exit_agent_process_manager(
-    manager: Any,
-    process: asyncio.subprocess.Process,
-    exc_info: tuple[type[BaseException] | None, BaseException | None, Any],
-    shutdown_timeout: float,
-) -> BaseException | None:
-    exit_task = asyncio.create_task(manager.__aexit__(*exc_info))
-    cleanup_error: BaseException | None = None
-    done, _ = await asyncio.wait(
-        (exit_task,),
-        timeout=shutdown_timeout + _STDIN_CLOSE_TIMEOUT,
-    )
-    if not done:
-        try:
-            await _terminate_and_reap(process)
-        except BaseException as exc:
-            cleanup_error = exc
-        done, _ = await asyncio.wait((exit_task,), timeout=_MANAGER_SETTLE_TIMEOUT)
-    if not done:
-        exit_task.cancel()
-        done, _ = await asyncio.wait((exit_task,), timeout=_MANAGER_SETTLE_TIMEOUT)
-        if not done and cleanup_error is None:
-            cleanup_error = RuntimeError("OMP ACP SDK process cleanup did not settle.")
-    if done:
-        if exit_task.cancelled():
-            if cleanup_error is None:
-                cleanup_error = RuntimeError("OMP ACP SDK process cleanup was cancelled.")
-        else:
-            try:
-                exit_task.result()
-            except BaseException as exc:
-                if cleanup_error is None:
-                    cleanup_error = exc
-    if cleanup_error is not None and process.returncode is None:
-        try:
-            await _terminate_and_reap(process)
-        except BaseException as exc:
-            if hasattr(cleanup_error, "add_note"):
-                cleanup_error.add_note(
-                    f"Process escalation also failed ({type(exc).__name__}); cleanup error preserved."
-                )
-    return cleanup_error
-
-
-async def _await_agent_process_exit(
-    manager: Any,
-    process: asyncio.subprocess.Process,
-    exc_info: tuple[type[BaseException] | None, BaseException | None, Any],
-    shutdown_timeout: float,
-) -> tuple[BaseException | None, bool]:
-    async def finish() -> BaseException | None:
-        try:
-            return await _exit_agent_process_manager(manager, process, exc_info, shutdown_timeout)
-        except BaseException as exc:
-            return exc
-
-    finish_task = asyncio.create_task(finish())
-    owner = asyncio.current_task()
-    interrupted = False
-    while not finish_task.done():
-        try:
-            await asyncio.shield(finish_task)
-        except asyncio.CancelledError:
-            interrupted = True
-            if owner is not None:
-                owner.uncancel()
-        except BaseException:
-            break
-    return finish_task.result(), interrupted
-
-
-class _FrameLimitError(ValueError):
-    """Payload-free marker for asyncio's incoming JSONL size rejection."""
-
-
-class _EOFReader(asyncio.StreamReader):
-    """Observe terminal stdout reads without a second consumer or SDK patches.
-
-    The SDK requires a StreamReader instance. Delegate only its readline API;
-    the SDK remains the sole stdout consumer and keeps its normal frame ordering.
-    """
-
-    def __init__(self, source: asyncio.StreamReader) -> None:
-        super().__init__()
-        self._source = source
-        self.failure: Exception | None = None
-        self.failure_ready = asyncio.Event()
-
-    async def readline(self) -> bytes:
-        try:
-            line = await self._source.readline()
-            if not line:
-                self.failure = ConnectionError("OMP ACP stdout closed.")
-                self.failure_ready.set()
-            return line
-        except Exception as exc:
-            # readline wraps LimitOverrunError in ValueError. Replace it before
-            # the SDK logs a traceback; never include the rejected frame.
-            if isinstance(exc, asyncio.LimitOverrunError) or isinstance(
-                exc.__context__, asyncio.LimitOverrunError
-            ):
-                failure = _FrameLimitError("OMP ACP incoming frame exceeds the stream limit.")
-            else:
-                failure = _safe_cause(exc)
-            self.failure = failure
-            self.failure_ready.set()
-            raise failure from None
-
-
-@asynccontextmanager
-async def _spawn_agent_connection(
-    callbacks: Any, command: str, *args: str,
-    transport_kwargs: Mapping[str, Any] | None = None, **kwargs: Any,
-) -> AsyncGenerator[Any, None]:
-    env = kwargs.pop("env", None)
-    cwd = kwargs.pop("cwd", None)
-    async with spawn_stdio_transport(
-        command, *args, env=env, cwd=cwd, **dict(transport_kwargs or {}),
-    ) as (reader, writer, process):
-        stdout = _EOFReader(reader)
-        connection = connect_to_agent(callbacks, writer, stdout, **kwargs)
-        try:
-            yield connection, process, stdout
-        finally:
-            await connection.close()
-
-
-@asynccontextmanager
-async def _bounded_spawn_agent_process(*args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:
-    """Keep public SDK transport cleanup while bounding the complete teardown."""
-    transport_kwargs = dict(kwargs.get("transport_kwargs") or {})
-    shutdown_timeout = float(transport_kwargs.get("shutdown_timeout", _SHUTDOWN_TIMEOUT))
-    manager = _spawn_agent_connection(*args, **kwargs)
-    connection, process, stdout = await manager.__aenter__()
-    process = cast(asyncio.subprocess.Process, process)
-    try:
-        yield connection, process, stdout
-    except BaseException as primary:
-        cleanup_error, _ = await _await_agent_process_exit(
-            manager, process, (type(primary), primary, primary.__traceback__), shutdown_timeout,
-        )
-        if cleanup_error is not None and hasattr(primary, "add_note"):
-            primary.add_note(
-                f"OMP ACP cleanup also failed ({type(cleanup_error).__name__}); original failure preserved."
-            )
-        raise
-    else:
-        cleanup_error, interrupted = await _await_agent_process_exit(
-            manager, process, (None, None, None), shutdown_timeout,
-        )
-        if cleanup_error is not None:
-            # The session already produced its result; teardown cannot undo it.
-            logger.warning("OMP ACP cleanup failed after a completed session (%s).", type(cleanup_error).__name__)
-        if interrupted:
-            raise asyncio.CancelledError
-
-
-
-
-def validate_stream_limit_bytes(value: Any) -> int:
-    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-        raise ValueError("omp-acp-provider.settings.stream_limit_bytes must be a positive integer")
-    return value
-
-
-def _resolve_stream_limit_bytes(configured_limit: int) -> int:
-    configured_limit = validate_stream_limit_bytes(configured_limit)
-    override = os.getenv("HERMES_OMP_ACP_STREAM_LIMIT_BYTES", "").strip()
-    if not override:
-        return configured_limit
-    try:
-        limit = int(override)
-        if limit <= 0:
-            raise ValueError
-    except ValueError:
-        raise ValueError("HERMES_OMP_ACP_STREAM_LIMIT_BYTES must be a positive integer") from None
-    return limit
-
-
-def _resolve_command() -> str:
-    return os.getenv("HERMES_OMP_ACP_COMMAND", "").strip() or "omp"
-
-
-def _resolve_args() -> list[str]:
-    return shlex.split(os.getenv("HERMES_OMP_ACP_ARGS", "").strip()) or ["acp"]
-
-
-def _resolve_home_dir() -> str:
-    """Return a stable HOME for a child ACP process."""
-    if home := os.environ.get("HOME", "").strip():
-        return home
-    if (expanded := os.path.expanduser("~")) and expanded != "~":
-        return expanded
-    try:
-        import pwd
-
-        return pwd.getpwuid(os.getuid()).pw_dir.strip() or tempfile.gettempdir()
-    except (ImportError, OSError, AttributeError, KeyError, TypeError):
-        return tempfile.gettempdir()
-
-
-def _build_subprocess_env(*, inherit_credentials: bool) -> dict[str, str]:
-    from hermes_constants import apply_subprocess_home_env
-    from tools.environments.local import hermes_subprocess_env
-
-    env = hermes_subprocess_env(inherit_credentials=inherit_credentials)
-    env["HOME"] = _resolve_home_dir()
-    apply_subprocess_home_env(env)
-    return env
-
-
-def _as_mapping(value: Any) -> Mapping[str, Any]:
-    if isinstance(value, Mapping):
-        return value
-    model_dump = getattr(value, "model_dump", None)
-    if callable(model_dump):
-        dumped = model_dump(by_alias=True)
-        return dumped if isinstance(dumped, Mapping) else {}
-    return {}
 
 
 def _validate_protocol_version(initialize_result: Any) -> None:
@@ -328,206 +80,6 @@ def _validate_mcp_transports(mcp_servers: list[dict], initialize_result: Any) ->
             prompt_dispatched=False,
             failure_kind="deterministic",
         )
-
-
-def _enabled_id_list(entries: Any, key: str) -> list[str]:
-    """Return ordered, unique model ids, excluding ACP options explicitly disabled by Hermes."""
-    seen: set[str] = set()
-    result: list[str] = []
-    for entry in entries or []:
-        if not isinstance(entry, Mapping):
-            continue
-        value = str(entry.get(key) or "").strip()
-        metadata = entry.get("_meta")
-        disabled = (
-            isinstance(metadata, Mapping)
-            and str(metadata.get("copilotEnablement") or "").strip().lower() == "disabled"
-        )
-        if not value or value in seen or disabled:
-            continue
-        seen.add(value)
-        result.append(value)
-    return result
-
-
-def _model_config_option(session: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    return next(
-        (
-            option
-            for option in session.get("configOptions") or []
-            if isinstance(option, Mapping)
-            and "model" in (option.get("category"), option.get("id"))
-        ),
-        None,
-    )
-
-
-def _option_model_ids(option: Mapping[str, Any]) -> list[str]:
-    """Return selectable ids from a flat or grouped ACP select option."""
-    entries: list[Any] = []
-    for entry in option.get("options") or []:
-        if isinstance(entry, Mapping) and isinstance(entry.get("options"), list):
-            entries.extend(entry["options"])
-        else:
-            entries.append(entry)
-    return _enabled_id_list(entries, "value")
-
-
-def _legacy_session_model_ids(session: Mapping[str, Any]) -> list[str]:
-    models = session.get("models") or {}
-    return _enabled_id_list(_as_mapping(models).get("availableModels"), "modelId")
-
-
-def _session_model_ids(session: Mapping[str, Any]) -> list[str]:
-    if option := _model_config_option(session):
-        return _option_model_ids(option)
-    return _legacy_session_model_ids(session)
-
-
-def _model_selection_request(
-    session: Mapping[str, Any], requested_model: str
-) -> tuple[str, dict[str, str]] | None:
-    session_id = str(session.get("sessionId") or "").strip()
-    requested_model = str(requested_model or "").strip()
-    if not session_id or not requested_model:
-        return None
-    if option := _model_config_option(session):
-        if requested_model not in _option_model_ids(option):
-            return None
-        return "session/set_config_option", {
-            "sessionId": session_id,
-            "configId": str(option.get("id") or "model"),
-            "value": requested_model,
-        }
-    available = _legacy_session_model_ids(session)
-    if available and requested_model not in available:
-        return None
-    return "session/set_model", {"sessionId": session_id, "modelId": requested_model}
-
-
-def _ensure_path_within_cwd(path_text: str, cwd: str, *, verb: str) -> Path:
-    if nt_error := get_nt_namespace_error(path_text, verb=verb):
-        raise PermissionError(nt_error)
-    if not Path(path_text).is_absolute():
-        raise PermissionError("ACP file-system paths must be absolute.")
-    resolved, root = Path(path_text).resolve(), Path(cwd).resolve()
-    try:
-        resolved.relative_to(root)
-    except ValueError as exc:
-        raise PermissionError(f"Path '{resolved}' is outside the session cwd '{root}'.") from exc
-    return resolved
-
-
-def _regular_file_opener(path: str, flags: int) -> int:
-    """Open without waiting on a FIFO peer, then reject anything but a regular file."""
-    descriptor = os.open(path, flags | getattr(os, "O_NONBLOCK", 0), 0o666)
-    try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise PermissionError(f"Path '{path}' is not a regular file.")
-    except BaseException:
-        os.close(descriptor)
-        raise
-    return descriptor
-
-
-def _fs_read_text_file(params: Mapping[str, Any], cwd: str) -> dict[str, str]:
-    path = _ensure_path_within_cwd(str(params.get("path") or ""), cwd, verb="Read")
-    if block_error := get_read_block_error(str(path)):
-        raise PermissionError(block_error)
-    line, limit = params.get("line"), params.get("limit")
-    start = line - 1 if isinstance(line, int) and line > 1 else 0
-    count = limit if isinstance(limit, int) and limit > 0 else None
-    try:
-        with open(path, encoding="utf-8-sig", opener=_regular_file_opener) as stream:
-            if start or count is not None:
-                # Keep splitlines semantics (including Unicode separators) without
-                # reading the rest of the file for a bounded request.
-                lines = (part for physical in stream for part in physical.splitlines(keepends=True))
-                selected = []
-                for index, part in enumerate(lines):
-                    if index < start:
-                        continue
-                    selected.append(part)
-                    if count is not None and len(selected) >= count:
-                        break
-                content = "".join(selected)
-            else:
-                content = stream.read()
-    except FileNotFoundError:
-        content = ""
-    if content:
-        content = redact_sensitive_text(content, force=True)
-    return {"content": content}
-
-
-def _fs_write_text_file(params: Mapping[str, Any], cwd: str) -> None:
-    path = _ensure_path_within_cwd(str(params.get("path") or ""), cwd, verb="Write")
-    if denied := get_write_denied_error(str(path)):
-        raise PermissionError(denied)
-    if is_write_approval_required(str(path)):
-        raise PermissionError(
-            f"Write denied: '{path}' requires interactive approval and cannot be written through the ACP file bridge."
-        )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", opener=_regular_file_opener) as stream:
-        stream.write(str(params.get("content") or ""))
-
-
-class _StderrDiagnostics:
-    """Bound the entire block; never publish a context-free secret suffix.
-
-    Chunk and newline boundaries are not redaction boundaries. If the whole
-    block cannot be retained, discard it permanently while continuing to drain.
-    """
-
-    def __init__(self) -> None:
-        self._data = bytearray()
-        self._overflow = False
-        self._finished = False
-
-    @property
-    def retained_bytes(self) -> int:
-        return len(self._data)
-
-    def feed(self, chunk: bytes) -> None:
-        if self._overflow:
-            return
-        if len(self._data) + len(chunk) > _STDERR_LIMIT_BYTES:
-            self._data.clear()
-            self._overflow = True
-        else:
-            self._data.extend(chunk)
-
-    def finish(self) -> None:
-        self._finished = True
-
-    def text(self) -> str:
-        if self._overflow:
-            return "[stderr omitted: diagnostic byte limit exceeded]"
-        if not self._finished:
-            return "[stderr omitted: incomplete diagnostic block]"
-        return _safe_detail(self._data.decode("utf-8", errors="replace")).strip()
-
-
-async def _drain_stderr(stream: asyncio.StreamReader, tail: _StderrDiagnostics) -> None:
-    while chunk := await stream.read(4096):
-        tail.feed(chunk)
-    tail.finish()
-
-
-async def _wait_for_stderr(task: asyncio.Task[None] | None, timeout: float = 0.5) -> None:
-    if task is None:
-        return
-    with suppress(asyncio.CancelledError, Exception):
-        await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
-
-
-def _process_exit_error(
-    process: asyncio.subprocess.Process, tail: _StderrDiagnostics,
-) -> RuntimeError:
-    message = f"OMP ACP process exited early (exit code {process.returncode})"
-    stderr_text = tail.text()
-    return RuntimeError(f"{message}: {stderr_text}" if stderr_text else message)
 
 
 def _disarm_deadline(deadline: asyncio.Timeout) -> None:
@@ -759,11 +311,6 @@ class ACPRuntime:
     def is_closed(self) -> bool:
         return self._is_closed
 
-    @staticmethod
-    def _kill_process(process: asyncio.subprocess.Process) -> None:
-        with suppress(ProcessLookupError, OSError):
-            process.kill()
-
     def _begin_session(self, request_context: _RequestContext) -> tuple[asyncio.Task[Any], int]:
         task = asyncio.current_task()
         if task is None:
@@ -784,7 +331,7 @@ class ACPRuntime:
     ) -> None:
         task = asyncio.current_task()
         if task is None:
-            self._kill_process(process)
+            _kill_process(process)
             raise RuntimeError("OMP ACP sessions require an asyncio task.")
         with self._active_lock:
             stale = generation != self._generation
