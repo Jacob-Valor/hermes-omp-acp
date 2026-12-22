@@ -72,6 +72,12 @@ class Peer(Agent):
                     "availableModels": [{"modelId": "fixture/model", "name": "Fixture"}],
                 },
             })
+        if self.mode == "grouped":
+            return NewSessionResponse.model_validate({"sessionId": "fixture", "configOptions": [
+                {**OPTIONS[0], "options": [
+                    {"group": "fixtures", "name": "Fixtures", "options": OPTIONS[0]["options"]},
+                ]},
+            ]})
         return NewSessionResponse.model_validate({"sessionId": "fixture", "configOptions": OPTIONS})
 
     async def set_config_option(self, config_id, session_id, value, **kwargs):
@@ -107,6 +113,8 @@ class Peer(Agent):
         if model_id != "fixture/model":
             raise ValueError("The requested model is unavailable")
         self.model = model_id
+        if self.mode == "legacy-mismatch":
+            return {"models": {"currentModelId": "fixture/default", "availableModels": []}}
         return {}
 
     async def prompt(self, prompt, session_id, **kwargs):

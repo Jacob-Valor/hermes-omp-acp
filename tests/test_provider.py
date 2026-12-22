@@ -108,6 +108,46 @@ class ProviderTests(unittest.TestCase):
             with self.subTest(settings=settings), self.assertRaisesRegex(ValueError, key):
                 self.configure(**settings)
 
+    def test_empty_configuration_sections_use_defaults(self):
+        for config in (
+            {"plugins": None},
+            {"plugins": {"entries": None}},
+            {"plugins": {"entries": {"omp-acp-provider": None}}},
+            {"plugins": {"entries": {"omp-acp-provider": {"settings": None}}}},
+        ):
+            with self.subTest(config=config):
+                (self.home / "config.yaml").write_text(json.dumps(config))
+                register()
+                self.assertEqual(get_provider_profile("omp-acp").process_command, "omp")
+
+    def test_non_mapping_settings_are_rejected_by_name(self):
+        with self.assertRaisesRegex(ValueError, r"plugins\.entries\.omp-acp-provider\.settings"):
+            (self.home / "config.yaml").write_text(json.dumps({
+                "plugins": {"entries": {"omp-acp-provider": {"settings": ["omp"]}}},
+            }))
+            register()
+
+    def test_failed_model_discovery_returns_none_and_logs_the_reason(self):
+        for environment, reason in (
+            ({"HERMES_OMP_ACP_STREAM_LIMIT_BYTES": "bad"}, "HERMES_OMP_ACP_STREAM_LIMIT_BYTES"),
+            # Hermes 1.x falls back to an `omp` on PATH when the command is missing.
+            ({"HERMES_OMP_ACP_COMMAND": str(self.home / "missing-omp"), "PATH": str(self.home)}, "missing-omp"),
+        ):
+            with self.subTest(environment=environment), patch.dict(os.environ, environment):
+                with self.assertLogs("hermes_omp_acp.provider", level="INFO") as captured:
+                    self.assertIsNone(self.profile.fetch_models(timeout=5))
+                self.assertIn(reason, "\n".join(captured.output))
+
+    def test_grouped_model_options_are_discovered_and_selectable(self):
+        args = shlex.join([str(Path(__file__).with_name("acp_peer.py")), "grouped"])
+        with patch.dict(os.environ, {"HERMES_OMP_ACP_ARGS": args}):
+            self.assertEqual(self.profile.fetch_models(timeout=5), ["fixture/model"])
+            with closing(self.client()) as client:
+                response = client.chat.completions.create(
+                    model="fixture/model", messages=[{"role": "user", "content": "Do the task"}], timeout=5,
+                )
+            self.assertEqual(response.choices[0].message.content, "first second")
+
     def test_provider_credential_inheritance_can_be_disabled(self):
         args = shlex.join([str(Path(__file__).with_name("acp_peer.py")), "environment"])
         with patch.dict(os.environ, {
@@ -192,8 +232,10 @@ class ProviderTests(unittest.TestCase):
             executor.shutdown(wait=True, cancel_futures=True)
 
     def test_missing_executable_does_not_break_the_model_picker(self):
-        with patch.dict(os.environ, {"HERMES_OMP_ACP_COMMAND": str(self.home / "missing-omp")}):
-            self.assertIsNone(self.profile.fetch_models(timeout=1))
+        with patch.dict(os.environ, {
+            "HERMES_OMP_ACP_COMMAND": str(self.home / "missing-omp"), "PATH": str(self.home),
+        }):
+            self.assertIsNone(self.profile.fetch_models(timeout=5))
 
     def test_peer_exit_reports_its_failure_instead_of_waiting_for_a_timeout(self):
         args = shlex.join([str(Path(__file__).with_name("acp_peer.py")), "exit"])
@@ -313,6 +355,7 @@ class ProviderTests(unittest.TestCase):
             ("mismatch", "fixture/model", RuntimeError),
             ("timeout", "fixture/model", TimeoutError),
             ("legacy-reject", "fixture/model", RuntimeError),
+            ("legacy-mismatch", "fixture/model", RuntimeError),
             ("legacy", "fixture/missing", RuntimeError),
         )
         for mode, model, error in cases:

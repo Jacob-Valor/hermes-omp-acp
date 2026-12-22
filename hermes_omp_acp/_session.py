@@ -362,6 +362,17 @@ def _model_config_option(session: Mapping[str, Any]) -> Mapping[str, Any] | None
     )
 
 
+def _option_model_ids(option: Mapping[str, Any]) -> list[str]:
+    """Return selectable ids from a flat or grouped ACP select option."""
+    entries: list[Any] = []
+    for entry in option.get("options") or []:
+        if isinstance(entry, Mapping) and isinstance(entry.get("options"), list):
+            entries.extend(entry["options"])
+        else:
+            entries.append(entry)
+    return _enabled_id_list(entries, "value")
+
+
 def _legacy_session_model_ids(session: Mapping[str, Any]) -> list[str]:
     models = session.get("models") or {}
     return _enabled_id_list(_as_mapping(models).get("availableModels"), "modelId")
@@ -369,7 +380,7 @@ def _legacy_session_model_ids(session: Mapping[str, Any]) -> list[str]:
 
 def _session_model_ids(session: Mapping[str, Any]) -> list[str]:
     if option := _model_config_option(session):
-        return _enabled_id_list(option.get("options"), "value")
+        return _option_model_ids(option)
     return _legacy_session_model_ids(session)
 
 
@@ -381,7 +392,7 @@ def _model_selection_request(
     if not session_id or not requested_model:
         return None
     if option := _model_config_option(session):
-        if requested_model not in _enabled_id_list(option.get("options"), "value"):
+        if requested_model not in _option_model_ids(option):
             return None
         return "session/set_config_option", {
             "sessionId": session_id,
@@ -582,30 +593,42 @@ class _SessionCallbacks:
         self._file_lock = asyncio.Lock()
         self.text_parts: list[str] = []
         self.reasoning_parts: list[str] = []
-        self.initializing = True
-        self.initialize_request_id: int | str | None = None
-        self.initialize_response: Mapping[str, Any] | None = None
+        self._raw_method: str | None = None
+        self._raw_request_id: int | str | None = None
+        self._raw_response: Mapping[str, Any] | None = None
+
+    def expect_raw_result(self, method: str) -> None:
+        """Retain the wire result of the next request, before SDK model validation."""
+        self._raw_method = method
+        self._raw_request_id = None
+        self._raw_response = None
+
+    def take_raw_result(self) -> Any:
+        response, self._raw_response, self._raw_method = self._raw_response, None, None
+        if response is None or response.get("id") != self._raw_request_id:
+            return None
+        return response.get("result")
 
     def observe(self, event: StreamEvent) -> None:
-        if self.initializing:
+        if self._raw_method is not None:
             if (
                 event.direction == StreamDirection.OUTGOING
-                and event.message.get("method") == "initialize"
+                and event.message.get("method") == self._raw_method
             ):
-                self.initialize_request_id = event.message.get("id")
+                self._raw_request_id = event.message.get("id")
             elif (
                 event.direction == StreamDirection.INCOMING
                 and "method" not in event.message
                 and "id" in event.message
                 and "result" in event.message
             ):
-                # Only initialization is outstanding. Retain at most one frame,
+                # Only the expected request is outstanding. Retain at most one frame,
                 # including a response observed before the outgoing drain ends.
                 if (
-                    self.initialize_response is None
-                    or event.message["id"] == self.initialize_request_id
+                    self._raw_response is None
+                    or event.message["id"] == self._raw_request_id
                 ):
-                    self.initialize_response = event.message
+                    self._raw_response = event.message
         # ACP's observer runs after the JSON-RPC frame has been drained to stdin.
         if (
             event.direction == StreamDirection.OUTGOING
@@ -1049,6 +1072,7 @@ class ACPRuntime:
                         request_context=request_context,
                         stdout=stdout,
                     )
+                    callbacks.expect_raw_result("initialize")
                     initialize_result = await self._request(
                         state,
                         "initialize",
@@ -1064,19 +1088,10 @@ class ACPRuntime:
                             ),
                         ),
                     )
-                    callbacks.initializing = False
-                    initialize_frame = callbacks.initialize_response
-                    callbacks.initialize_response = None
-                    raw_initialize_result = (
-                        initialize_frame.get("result")
-                        if initialize_frame is not None
-                        and initialize_frame.get("id") == callbacks.initialize_request_id
-                        else None
-                    )
                     # SDK model validation coerces strings/bools/floats to int.
                     # Check the correlated wire result instead, outside observe:
                     # the SDK logs and suppresses observer exceptions.
-                    _validate_protocol_version(raw_initialize_result)
+                    _validate_protocol_version(callbacks.take_raw_result())
                     _validate_mcp_transports(mcp_servers, initialize_result)
                     session = await self._request(
                         state,
@@ -1157,7 +1172,8 @@ class ACPRuntime:
                                 ),
                             )
                         else:
-                            result = await self._request(
+                            state.callbacks.expect_raw_result(method)
+                            await self._request(
                                 state,
                                 method,
                                 state.connection.set_session_model(
@@ -1165,6 +1181,8 @@ class ACPRuntime:
                                     session_id=params["sessionId"],
                                 ),
                             )
+                            # The SDK response model drops the returned model state.
+                            result = state.callbacks.take_raw_result()
                         result_data = _as_mapping(result)
                         option = _model_config_option(result_data)
                         models = _as_mapping(result_data.get("models"))

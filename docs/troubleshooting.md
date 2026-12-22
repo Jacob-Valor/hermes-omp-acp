@@ -21,6 +21,8 @@ does not validate PM-managed source-plugin admission.
 ## Model discovery or inference fails
 
 Confirm OMP authentication works and the selected model is available to that account.
+When discovery fails, the model picker shows no OMP models; Hermes's log records
+the reason at info level as `OMP model discovery failed`.
 
 ## Failed or timed-out completion
 

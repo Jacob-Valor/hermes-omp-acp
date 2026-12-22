@@ -1,14 +1,18 @@
 """Register OMP through Hermes's external-process provider interface."""
 
+from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
+import logging
 from typing import Any
 
 from providers import register_provider
 from providers.base import ProviderProfile
 
 from ._session import DEFAULT_STREAM_LIMIT_BYTES, validate_stream_limit_bytes
-from .errors import ACPError, ACPCancelledError, ACPTimeoutError
+from .errors import ACPError, ACPCancelledError, ACPTimeoutError, _safe_detail
+
+logger = logging.getLogger(__name__)
 
 
 def _classify_acp_error(
@@ -116,16 +120,29 @@ class OmpACPProfile(ProviderProfile):
         try:
             with closing(self.create_client()) as client:
                 return client.list_models(timeout_seconds=timeout) or None
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError) as error:
             # Hermes's catalog contract uses None when a CLI cannot be probed.
+            logger.info("OMP model discovery failed: %s", _safe_detail(str(error)))
             return None
+
+
+def _plugin_settings(config: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Return this plugin's settings, treating an empty YAML key as omitted."""
+    node, path = config, []
+    for key in ("plugins", "entries", "omp-acp-provider", "settings"):
+        path.append(key)
+        node = node.get(key)
+        if node is None:
+            return {}
+        if not isinstance(node, Mapping):
+            raise ValueError(f"{'.'.join(path)} must be a mapping")
+    return node
 
 
 def register():
     from hermes_cli.config import load_config_readonly
 
-    settings = (load_config_readonly().get("plugins", {})
-                .get("entries", {}).get("omp-acp-provider", {}).get("settings", {}))
+    settings = _plugin_settings(load_config_readonly())
     command = settings.get("command", "omp")
     args = settings.get("args", ["acp"])
     mcp_enabled = settings.get("mcp_enabled", True)
