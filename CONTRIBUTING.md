@@ -18,10 +18,12 @@ Run provider tests in a disposable Hermes source checkout and Python environment
 ```sh
 REPO_ROOT=$PWD
 HERMES_PYTHON_VERSION=3.14
-uv venv --python "$HERMES_PYTHON_VERSION" "$HERMES_SOURCE/.venv"
+# Hermes ignores external skills below .venv or venv, so use another name.
+export UV_PROJECT_ENVIRONMENT=runtime-env
+uv venv --python "$HERMES_PYTHON_VERSION" "$HERMES_SOURCE/$UV_PROJECT_ENVIRONMENT"
 (
   cd "$HERMES_SOURCE"
-  uv pip install --python .venv/bin/python \
+  uv pip install --python "$UV_PROJECT_ENVIRONMENT/bin/python" \
     -r pyproject.toml --extra acp -e "$REPO_ROOT"
 )
 export PYTHONPATH="$HERMES_SOURCE"

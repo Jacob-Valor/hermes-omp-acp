@@ -136,8 +136,8 @@ The snippet supplies the provider environment; it does not define a Hermes
 package. Add your existing Hermes derivation to `withPackages`, using the same
 `pythonPackages` for its dependencies. If your Hermes package wraps its own
 interpreter, rebuild that wrapper to use this runtime; merely placing two
-executables on PATH is insufficient. Use Python 3.11–3.13 for Hermes 0.21.4
-or Python 3.14 for Hermes 0.22.x.
+executables on PATH is insufficient. Use Python 3.11–3.13 for Hermes 0.21.4,
+Python 3.14 for Hermes 0.22.x, or Python 3.11–3.14 for Hermes 1.0.x.
 
 For an existing customized Python interpreter, compose the Python-scope overlay
 instead of replacing its overrides:

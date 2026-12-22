@@ -22,7 +22,7 @@ as a Hermes tool.
 ## Requirements
 
 - **Hermes 0.21.4+** and its compatible Python: 3.11–3.13 for Hermes 0.21.4;
-  3.14 for Hermes 0.22.x.
+  3.14 for Hermes 0.22.x; 3.11–3.14 for Hermes 1.0.x.
 - **OMP 15.7.6+**, authenticated with an available model, and `omp` on the
   Hermes process's `PATH`.
 - **ACP SDK compatibility:** `agent-client-protocol>=0.9.0,<0.10.0`.

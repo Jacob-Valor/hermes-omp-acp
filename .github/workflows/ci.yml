@@ -58,9 +58,17 @@ jobs:
           if-no-files-found: error
 
   pm-git-install:
-    name: Hermes 0.22.5 PM Git install / Python 3.14
+    name: Hermes ${{ matrix.hermes }} PM Git install / Python 3.14
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - hermes: "0.22.5"
+            hermes_ref: bf0203a794a07aac3ff764972ab9087baa4e4f4e
+          - hermes: "1.0.8"
+            hermes_ref: a6a705983d77be85fa50121eb5f7768f4f6c321d
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,7 +79,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: NousResearch/hermes-agent
-          ref: bf0203a794a07aac3ff764972ab9087baa4e4f4e
+          ref: ${{ matrix.hermes_ref }}
           path: .hermes-upstream
       - name: Admit and enable the exact Git revision through official PM
         env:

@@ -42,8 +42,8 @@ install the optional companion's Python entry point.
 ### Compatibility
 
 The minimum is Hermes 0.21.4 ([`v2026.9.21`](https://github.com/NousResearch/hermes-agent/releases/tag/v2026.9.21))
-with OMP 15.7.6. Use Python 3.11–3.13 for Hermes 0.21.4 and Python 3.14 for
-Hermes 0.22.x. OMP must have a configured model and be available to the process
+with OMP 15.7.6. Use Python 3.11–3.13 for Hermes 0.21.4, Python 3.14 for
+Hermes 0.22.x, and Python 3.11–3.14 for Hermes 1.0.x. OMP must have a configured model and be available to the process
 launching Hermes, including a gateway service.
 
 The provider declares `agent-client-protocol>=0.9.0,<0.10.0`; official Hermes's

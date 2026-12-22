@@ -34,9 +34,9 @@ The provider wheel's native integration suite starts with `omp-acp-provider` alr
 
 ### PM-managed Git installation
 
-The dedicated job targets unmodified Hermes 0.22.5 at `bf0203a794a07aac3ff764972ab9087baa4e4f4e`, bootstrapped with Python 3.14 and the `acp` extra. Hermes 0.21.4 has no `pm` package or transactional plugin-admission module; its existing wheel/runtime lane is retained, not silently skipped by the PM job. The dynamic latest and pinned `all` wheel lanes remain independent compatibility checks; PM admission is claimed only for the pinned `acp` baseline.
+The dedicated job targets unmodified Hermes 0.22.5 at `bf0203a794a07aac3ff764972ab9087baa4e4f4e` and Hermes 1.0.8 at `a6a705983d77be85fa50121eb5f7768f4f6c321d`, each bootstrapped with Python 3.14 and the `acp` extra. Hermes 0.21.4 has no `pm` package or transactional plugin-admission module; its existing wheel/runtime lane is retained, not silently skipped by the PM job. The dynamic latest and pinned `all` wheel lanes remain independent compatibility checks; PM admission is claimed only for the pinned `acp` baselines.
 
-The command shape follows the [official plugin installation guide](https://hermes-agent.nousresearch.com/docs/user-guide/features/plugins); supported flags and admission behavior are checked against the [pinned install implementation](https://github.com/NousResearch/hermes-agent/blob/bf0203a794a07aac3ff764972ab9087baa4e4f4e/hermes_cli/plugins_cmd_install.py) and [PM CLI](https://github.com/NousResearch/hermes-agent/blob/bf0203a794a07aac3ff764972ab9087baa4e4f4e/pm/cli.py), not assumed from mutable current documentation.
+The command shape follows the [official plugin installation guide](https://hermes-agent.nousresearch.com/docs/user-guide/features/plugins); supported flags and admission behavior are checked against the 0.22.5 [pinned install implementation](https://github.com/NousResearch/hermes-agent/blob/bf0203a794a07aac3ff764972ab9087baa4e4f4e/hermes_cli/plugins_cmd_install.py) and [PM CLI](https://github.com/NousResearch/hermes-agent/blob/bf0203a794a07aac3ff764972ab9087baa4e4f4e/pm/cli.py), not assumed from mutable current documentation.
 
 `.github/scripts/smoke_pm_install.py` clones the official baseline and creates a bare Git remote containing the current checked-out PR/reusable-workflow revision. In fresh `HOME`, `HERMES_HOME`, and XDG directories, it runs:
 
@@ -61,7 +61,7 @@ This is profile-isolated, not network-offline: official PM acquires its pinned m
 
 ```sh
 uv run --no-project --python 3.14 python .github/scripts/smoke_pm_install.py \
-  --hermes-source /path/to/unmodified/hermes-0.22.5
+  --hermes-source /path/to/unmodified/hermes-1.0.8
 ```
 
 ### Native runtime and ACP regression coverage
@@ -107,7 +107,7 @@ The minimum versions are listed in [Requirements](../README.md#requirements).
 
 - Hermes 0.21.4 adds generic external-process provider selection and setup. Earlier direct-provider runtime support alone does not cover the model picker. Its release tag is [`v2026.9.21`](https://github.com/NousResearch/hermes-agent/releases/tag/v2026.9.21).
 - OMP 15.7.6 fixes activation of client-provided MCP tools in ACP sessions ([upstream PR #1598](https://github.com/can1357/oh-my-pi/pull/1598)). Earlier versions can register those tools without making them available to the model. The `omp acp` subcommand itself was introduced in OMP 15.0.0, but that is not sufficient for MCP support.
-- Hermes 0.21.4 declares Python `>=3.11,<3.14`; Hermes 0.22.x uses Python 3.14.
+- Hermes 0.21.4 declares Python `>=3.11,<3.14`; Hermes 0.22.x uses Python 3.14; Hermes 1.0.8 declares `>=3.11,<3.15`.
 - Stored URL-keyed MCP OAuth reuse through ACP is an optional feature requiring OMP 18.12.6 or later. It is not guaranteed by the package's 15.7.6 minimum and is not covered by the automated native stdio scenarios.
 
 CI runs both test suites against the minimum combination, including real stdio MCP tool execution and disabled-server precedence. See [Contributing](../CONTRIBUTING.md#native-omp-integration) for the integration command and executable override.

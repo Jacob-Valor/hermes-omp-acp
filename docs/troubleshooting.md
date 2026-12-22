@@ -4,6 +4,8 @@
 
 Check `command -v omp` in the environment that launches Hermes. For a gateway service, set the plugin's `command` to the executable's absolute path, or override it with `HERMES_OMP_ACP_COMMAND`. Restart Hermes after changing plugin settings.
 
+If the configured command does not resolve, Hermes 1.0.x logs a warning and uses an `omp` found on `PATH` instead.
+
 ## Provider missing
 
 Confirm the plugin is installed under the active profile's `HERMES_HOME`. For a Python package installation, confirm it is installed in Hermes's Python environment and enabled in `plugins.enabled`.

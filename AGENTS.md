@@ -64,8 +64,8 @@ publishing procedures. Keep this guide focused on agent work.
 Run development commands from the repository root. Use a supported Hermes
 checkout with its `acp` extra and install this provider into the same environment;
 standalone Python is not sufficient for the provider tests. Follow the setup in
-[CONTRIBUTING.md](CONTRIBUTING.md), with `HERMES_SOURCE` set to that checkout and
-`PYTHONPATH` set to `"$HERMES_SOURCE"`:
+[CONTRIBUTING.md](CONTRIBUTING.md), with `HERMES_SOURCE` set to that checkout,
+`PYTHONPATH` set to `"$HERMES_SOURCE"`, and `UV_PROJECT_ENVIRONMENT=runtime-env`:
 
 ```sh
 uv run --project "$HERMES_SOURCE" --no-sync python -P -m unittest discover -s tests -v
