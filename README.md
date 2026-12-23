@@ -70,6 +70,8 @@ hermes chat --provider omp-acp --model openai-codex/gpt-6.1-sol \
 - Explicit model selection fails on an unavailable or mismatched model; it does
   not silently use OMP's default.
 - Each completion starts a new ACP session; streaming is buffered, not live.
+- OMP runs extensions and tools found in the workspace without asking. Use it only
+  in [projects you trust](docs/limitations.md#code-in-the-workspace).
 - Global OMP MCP forwarding is enabled by default. Review [configuration and
   version limits](docs/configuration.md#mcp-servers) before connecting servers.
 - Native ACP permission requests are cancelled, but this does **not** block all

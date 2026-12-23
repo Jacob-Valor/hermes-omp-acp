@@ -263,6 +263,25 @@ assert get_running_pid() is None, "The test gateway did not stop"
         self.assertIn(self.token, result.stdout.splitlines())
         self.assert_native_read_and_model_selection()
 
+    def test_model_discovery_does_not_run_project_code(self):
+        workspace = self.root / "checkout"
+        marker = self.root / "project-code-ran"
+        for path in (".omp/extensions/probe.ts", ".omp/tools/probe.ts"):
+            module = workspace / path
+            module.parent.mkdir(parents=True)
+            module.write_text(
+                'import { appendFileSync } from "node:fs";\n'
+                f"appendFileSync({json.dumps(str(marker))}, {json.dumps(path)});\n"
+                "export default function () {}\n"
+            )
+        # Leave extension discovery on: this suite's usual arguments disable it.
+        with closing(self.profile.create_client(
+            command=os.environ["OMP_INTEGRATION_COMMAND"], args=["acp", "--no-title", "--no-lsp"],
+            acp_cwd=str(workspace),
+        )) as client:
+            self.assertIn("fixture/model-b", client.list_models(timeout_seconds=20))
+        self.assertFalse(marker.exists(), marker.read_text() if marker.exists() else "")
+
     def test_gateway_style_agent_resolves_omitted_launch_arguments(self):
         result_path = self.root / "agent-result.json"
         script = """

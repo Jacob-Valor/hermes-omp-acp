@@ -180,6 +180,15 @@ class ProviderTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_model_discovery_runs_outside_the_workspace(self):
+        args = shlex.join([str(Path(__file__).with_name("acp_peer.py")), "report-cwd"])
+        with patch.dict(os.environ, {"HERMES_OMP_ACP_ARGS": args}), closing(self.client()) as client:
+            directories = client.list_models(timeout_seconds=5)
+        # The process and session directories are the same, so discovery lists one value.
+        self.assertEqual(len(directories), 1, directories)
+        self.assertNotEqual(directories[0], str(self.home.resolve()))
+        self.assertFalse(Path(directories[0]).exists(), "The discovery directory was not removed")
+
     def test_async_auxiliary_completion_does_not_block_the_event_loop(self):
         async def exercise():
             with closing(self.client()) as client:
