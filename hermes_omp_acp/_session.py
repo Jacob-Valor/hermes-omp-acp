@@ -44,7 +44,7 @@ from ._process import (
     _StderrDiagnostics,
     _wait_for_stderr,
 )
-from .errors import ACPCancelledError, ACPError, ACPTimeoutError, _safe_cause, _safe_detail
+from .errors import ACPCancelledError, ACPError, ACPTimeoutError, FailureKind, _safe_cause, _safe_detail
 from .mcp import load_mcp_servers
 
 _CANCEL_SEND_TIMEOUT = 0.25
@@ -101,7 +101,7 @@ def _request_phase(method: str) -> str:
     return "rpc"
 
 
-def _failure_kind(method: str, cause: BaseException, prompt_dispatched: bool | None) -> str:
+def _failure_kind(method: str, cause: BaseException, prompt_dispatched: bool | None) -> FailureKind:
     if isinstance(cause, RequestError):
         return "deterministic"
     if method == "session/prompt" and prompt_dispatched is not False:
@@ -532,7 +532,7 @@ class ACPRuntime:
                 # even when stderr has already closed. asyncio's loop clock is
                 # monotonic; a live peer cannot extend this diagnostic deadline.
                 deadline = asyncio.get_running_loop().time() + 0.5
-                diagnostics = [exit_task]
+                diagnostics: list[asyncio.Task[Any]] = [exit_task]
                 if state.stderr_task is not None:
                     diagnostics.append(state.stderr_task)
                 # EOF is already the primary failure: a caller deadline during

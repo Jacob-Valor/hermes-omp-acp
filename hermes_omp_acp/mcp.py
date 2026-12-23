@@ -166,7 +166,7 @@ def load_mcp_servers(*, enabled: bool = True) -> list[dict]:
         raise RuntimeError("OMP MCP config mcpServers must be an object.")
 
     disabled = _server_names(config, "disabledServers")
-    enabled = _server_names(config, "enabledServers")
+    enabled_names = _server_names(config, "enabledServers")
 
     result = []
     for name, server in servers.items():
@@ -174,7 +174,7 @@ def load_mcp_servers(*, enabled: bool = True) -> list[dict]:
             raise RuntimeError("OMP MCP server names must be non-empty.")
         if name in disabled:
             continue
-        translated = _translate_server(name, server, name in enabled)
+        translated = _translate_server(name, server, name in enabled_names)
         if translated is not None:
             result.append(translated)
     return result

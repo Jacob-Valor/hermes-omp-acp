@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Literal
+from typing import Literal, overload
 
 from acp.exceptions import RequestError
 from agent.redact import redact_sensitive_text
@@ -54,6 +54,12 @@ def _safe_type_name(cause: BaseException) -> str:
     return "unknown exception"
 
 
+@overload
+def _safe_cause(cause: None) -> None: ...
+@overload
+def _safe_cause(cause: Exception) -> Exception: ...
+@overload
+def _safe_cause(cause: BaseException | None) -> BaseException | None: ...
 def _safe_cause(cause: BaseException | None) -> BaseException | None:
     """Copy only a recognized failure category and never retain its original chain."""
     if cause is None:
