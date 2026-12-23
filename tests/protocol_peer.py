@@ -3,16 +3,21 @@
 import asyncio
 import os
 from pathlib import Path
+import sys
 
 from acp import run_agent
 
 from acp_peer import Peer
 
 
+# Model discovery does not run in the test's workspace, so it names this directory.
+MARKERS = Path(sys.argv[2]) if len(sys.argv) > 2 else Path.cwd()
+
+
 class ProtocolPeer(Peer):
     async def initialize(self, protocol_version, **kwargs):
         self.cwd = Path.cwd()
-        (self.cwd / "peer-pid").write_text(str(os.getpid()), encoding="ascii")
+        (MARKERS / "peer-pid").write_text(str(os.getpid()), encoding="ascii")
         if self.mode == "missing-version":
             return {"agentCapabilities": {}}
         if self.mode == "invalid-version":
@@ -29,7 +34,7 @@ class ProtocolPeer(Peer):
         }
 
     async def new_session(self, cwd, mcp_servers, **kwargs):
-        (Path(cwd) / "session-created").write_text("created", encoding="ascii")
+        (MARKERS / "session-created").write_text("created", encoding="ascii")
         return await super().new_session(cwd, mcp_servers, **kwargs)
 
 
