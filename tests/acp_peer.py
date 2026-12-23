@@ -72,6 +72,12 @@ class Peer(Agent):
                     "availableModels": [{"modelId": "fixture/model", "name": "Fixture"}],
                 },
             })
+        if self.mode == "report-cwd":
+            return NewSessionResponse.model_validate({"sessionId": "fixture", "configOptions": [
+                {**OPTIONS[0], "options": [
+                    {"value": value, "name": value} for value in (str(Path.cwd()), str(cwd))
+                ]},
+            ]})
         return NewSessionResponse.model_validate({"sessionId": "fixture", "configOptions": OPTIONS})
 
     async def set_config_option(self, config_id, session_id, value, **kwargs):
