@@ -308,7 +308,8 @@ assert get_running_pid() is None, "The test gateway did not stop"
             command=os.environ["OMP_INTEGRATION_COMMAND"], args=["acp", "--no-title", "--no-lsp"],
             acp_cwd=str(workspace),
         )) as client:
-            self.assertIn("fixture/model-b", client.list_models(timeout_seconds=20))
+            # OMP 15.7.6 takes over ten seconds to start with a new home.
+            self.assertIn("fixture/model-b", client.list_models(timeout_seconds=60))
         self.assertFalse(marker.exists(), marker.read_text() if marker.exists() else "")
 
     def test_gateway_style_agent_resolves_omitted_launch_arguments(self):
