@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import asyncio.subprocess as aio_subprocess
+import tempfile
 import threading
 from collections.abc import AsyncGenerator, Coroutine, Mapping
 from contextlib import asynccontextmanager, suppress
@@ -562,6 +563,7 @@ class ACPRuntime:
     async def _session(
         self,
         *,
+        cwd: str | None = None,
         allow_file_requests: bool = True,
         request_context: _RequestContext | None = None,
     ) -> AsyncGenerator[_SessionState, None]:
@@ -578,7 +580,7 @@ class ACPRuntime:
                 cause=exc,
             ) from _safe_cause(exc)
         # Hermes caches clients across sessions, so resolve its workspace per session.
-        cwd = self._acp_cwd or str(resolve_agent_cwd().resolve())
+        cwd = cwd or self._acp_cwd or str(resolve_agent_cwd().resolve())
         task, generation = self._begin_session(request_context)
         process: asyncio.subprocess.Process | None = None
         stderr_task: asyncio.Task[None] | None = None
@@ -801,9 +803,15 @@ class ACPRuntime:
         raise failure
 
     async def list_models(self, timeout_seconds: float) -> list[str]:
+        # OMP runs a project's extensions, hooks, and custom tools at startup
+        # without asking. Listing models must not run code from the workspace.
+        with tempfile.TemporaryDirectory(prefix="hermes-omp-acp-", ignore_cleanup_errors=True) as directory:
+            return await self._list_models(str(Path(directory).resolve()), timeout_seconds)
+
+    async def _list_models(self, cwd: str, timeout_seconds: float) -> list[str]:
         try:
             async with asyncio.timeout(timeout_seconds) as deadline:
-                async with self._session(allow_file_requests=False) as state:
+                async with self._session(cwd=cwd, allow_file_requests=False) as state:
                     _disarm_deadline(deadline)
                     return _session_model_ids(state.session)
         except (ACPError, ACPCancelledError) as exc:

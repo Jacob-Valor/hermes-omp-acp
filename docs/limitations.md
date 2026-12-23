@@ -16,6 +16,22 @@ This is an explicit policy of the standalone client, not an inherited Copilot ha
 
 Hermes-owned tool calls are a separate path: when a model response returns a tool call for Hermes to execute, Hermes applies its own tool and approval mechanisms. That does not establish approval support for OMP's native ACP requests.
 
+## Code in the workspace
+
+OMP loads project files from the workspace without a trust prompt. Extensions in
+`.omp/extensions`, custom tools in `.omp/tools`, hooks in `.omp/hooks`, and
+extensions named in `.omp/config.yml` are **code that runs when OMP starts**, with
+your user permissions and OMP's environment. Running `omp` directly in the same
+directory does the same.
+
+- Listing models does not run workspace code: the provider starts OMP in an empty
+  temporary directory. Models registered only by a project extension are not listed.
+- A completion runs OMP in the workspace. Use this provider only in projects you
+  trust.
+- `args: [acp, --no-extensions]` turns off extension, hook, and custom-tool
+  discovery, including your own global ones. This was checked with OMP 19.8.11.
+  OMP 15.7.6 still runs custom tools from `.omp/tools` with this option.
+
 ## What this means for writes
 
 The limitation does not mean every write is blocked. An operation that does not require a native permission request may execute under OMP's configured policy. The plugin does not change that policy.
